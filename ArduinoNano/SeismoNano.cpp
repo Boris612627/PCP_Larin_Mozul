@@ -1,4 +1,5 @@
 
+
 #include <Wire.h>
 #include <SoftwareSerial.h>
 #include <Adafruit_Sensor.h>
@@ -156,12 +157,16 @@ void loop() {
 
     if (now - lastSend >= SEND_INTERVAL) {
 
-      // Передаём ТОЛЬКО ДВА ЧИСЛА:
-      // уровень сейсмографа, уровень акселерометра
-
+      // Отправляем два числа по LoRa
       lora.print(seismoLevel);
       lora.print(",");
       lora.println(scaledLevel);
+
+      // Выводим отправляемые числа в Serial Monitor
+      Serial.print("LoRa TX: ");
+      Serial.print(seismoLevel);
+      Serial.print(",");
+      Serial.println(scaledLevel);
 
       lastSend = now;
     }
@@ -172,6 +177,11 @@ void loop() {
     scaledPeak = 0;
 
     windowStart = now;
+  }
+
+  delay(30);
+}
+
   }
 
   delay(30);
