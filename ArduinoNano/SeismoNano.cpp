@@ -1,48 +1,58 @@
-
-
 #include <Wire.h>
 #include <SoftwareSerial.h>
 #include <Adafruit_Sensor.h>
 #include <Adafruit_ADXL345_U.h>
+#include <math.h>
 
-// ---------------- ПОДКЛЮЧЕНИЕ ----------------
-SoftwareSerial lora(10, 11); // RX, TX LoRa
-Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified();
+// =============== LORA ===============
+SoftwareSerial lora(10, 11); // RX, TX
 
-const int sensorPin = A0;
+// =============== SENSORS ===============
+const int COLLOK_PIN = A0;
+const int SPRING_PIN = A1;
 
-// ---------- Коэффициенты ----------
-float baselineADC = 512;
-const float SEISMO_GAIN = 0.5f;
+Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified(12345);
 
-// ---------- ПОРОГИ СЕЙСМОГРАФА ----------
-const float S_T1 = 50000.0f;
-const float S_T2 = 500000.0f;
-const float S_T3 = 5000000.0f;
+// =============== THRESHOLDS ===============
+// Коллок
+const float C_T1 = 8.0;
+const float C_T2 = 25.0;
+const float C_T3 = 60.0;
 
-// ---------- ПОРОГИ АКСЕЛЕРОМЕТРА ----------
-const float A_T1 = 1.0f;
-const float A_T2 = 3.0f;
-const float A_T3 = 10.0f;
+// Пружина
+const float S_T1 = 8.0;
+const float S_T2 = 25.0;
+const float S_T3 = 60.0;
 
-// ---------- ПОРОГИ МОДУЛЯ ----------
-const float M_T1 = 10.5f;
-const float M_T2 = 12.0f;
-const float M_T3 = 15.0f;
+// ADXL345
+const float A_T1 = 0.25;
+const float A_T2 = 0.8;
+const float A_T3 = 2.0;
 
-// ---------------- ПАРАМЕТРЫ ОТПРАВКИ ----------------
-const unsigned long PEAK_WINDOW = 200;
-const unsigned long SEND_INTERVAL = 500;
+// =============== TIMING ===============
+const unsigned long PEAK_WINDOW = 120;
+const unsigned long SEND_INTERVAL = 150;
+const unsigned long PLOT_INTERVAL = 50;
 
-unsigned long lastSend = 0;
-unsigned long windowStart = 0;
+// =============== BASELINES ===============
+float collokBase = 512.0;
+float springBase = 512.0;
+float accelBase = 9.8;
 
-// Пиковые значения за окно
-float seismoPeak = 0;
-float magnPeak = 0;
-float scaledPeak = 0;
+// =============== PEAKS ===============
+float collokPeak = 0;
+float springPeak = 0;
+float accelPeak = 0;
 
-// ---------------- КЛАССИФИКАЦИЯ ----------------
+float collokPlot = 0;
+float springPlot = 0;
+float accelPlot = 0;
+
+unsigned long peakTimer = 0;
+unsigned long sendTimer = 0;
+unsigned long plotTimer = 0;
+
+// =============== LEVEL ===============
 int getLevel(float value, float t1, float t2, float t3) {
   if (value >= t3) return 3;
   if (value >= t2) return 2;
@@ -50,139 +60,148 @@ int getLevel(float value, float t1, float t2, float t3) {
   return 0;
 }
 
-// ---------------- SETUP ----------------
+// =============== BASELINE CALIBRATION ===============
+void calibrateSensors() {
+  long cSum = 0;
+  long sSum = 0;
+
+  for (int i = 0; i < 100; i++) {
+    cSum += analogRead(COLLOK_PIN);
+    sSum += analogRead(SPRING_PIN);
+    delay(5);
+  }
+
+  collokBase = cSum / 100.0;
+  springBase = sSum / 100.0;
+
+  sensors_event_t event;
+  float sum = 0;
+
+  for (int i = 0; i < 50; i++) {
+    accel.getEvent(&event);
+
+    float mag = sqrt(
+      event.acceleration.x * event.acceleration.x +
+      event.acceleration.y * event.acceleration.y +
+      event.acceleration.z * event.acceleration.z
+    );
+
+    sum += mag;
+    delay(10);
+  }
+
+  accelBase = sum / 50.0;
+}
+
+// =============== READ SENSORS ===============
+void readSensors() {
+  int cRaw = analogRead(COLLOK_PIN);
+  int sRaw = analogRead(SPRING_PIN);
+
+  // Медленно обновляем нулевой уровень
+  collokBase += 0.0005 * (cRaw - collokBase);
+  springBase += 0.0005 * (sRaw - springBase);
+
+  float cValue = fabs(cRaw - collokBase);
+  float sValue = fabs(sRaw - springBase);
+
+  sensors_event_t event;
+  accel.getEvent(&event);
+
+  float accelMagnitude = sqrt(
+    event.acceleration.x * event.acceleration.x +
+    event.acceleration.y * event.acceleration.y +
+    event.acceleration.z * event.acceleration.z
+  );
+
+  float aValue = fabs(accelMagnitude - accelBase);
+
+  // Пики за короткое окно
+  if (cValue > collokPeak) collokPeak = cValue;
+  if (sValue > springPeak) springPeak = sValue;
+  if (aValue > accelPeak) accelPeak = aValue;
+
+  // Значения для Serial Plotter
+  if (cValue > collokPlot) collokPlot = cValue;
+  if (sValue > springPlot) springPlot = sValue;
+  if (aValue > accelPlot) accelPlot = aValue;
+}
+
+// =============== SERIAL PLOTTER ===============
+void printPlot() {
+  Serial.print("COLLOK:");
+  Serial.print(collokPlot);
+
+  Serial.print("\tSPRING:");
+  Serial.print(springPlot);
+
+  Serial.print("\tACCEL:");
+  Serial.println(accelPlot);
+
+  collokPlot = 0;
+  springPlot = 0;
+  accelPlot = 0;
+}
+
+// =============== SEND LORA ===============
+void sendData() {
+  int cLevel = getLevel(collokPeak, C_T1, C_T2, C_T3);
+  int sLevel = getLevel(springPeak, S_T1, S_T2, S_T3);
+  int aLevel = getLevel(accelPeak, A_T1, A_T2, A_T3);
+
+  // Формат: коллок,пружина,акселерометр
+  lora.print(cLevel);
+  lora.print(",");
+  lora.print(sLevel);
+  lora.print(",");
+  lora.println(aLevel);
+
+  collokPeak = 0;
+  springPeak = 0;
+  accelPeak = 0;
+}
+
+// =============== SETUP ===============
 void setup() {
   Serial.begin(115200);
   lora.begin(9600);
 
   Wire.begin();
-  delay(100);
 
   if (!accel.begin()) {
-    Serial.println("ADXL345 не найден");
-    while (1) delay(10);
+    Serial.println("ADXL345 NOT FOUND");
+    while (1);
   }
 
   accel.setRange(ADXL345_RANGE_4_G);
 
-  // Калибровка сейсмографа при старте
-  long sum = 0;
+  delay(1000);
+  calibrateSensors();
 
-  for (int i = 0; i < 50; i++) {
-    sum += analogRead(sensorPin);
-    delay(10);
-  }
+  peakTimer = millis();
+  sendTimer = millis();
+  plotTimer = millis();
 
-  baselineADC = (float)sum / 50.0f;
-
-  windowStart = millis();
+  Serial.println("COLLOK:0\tSPRING:0\tACCEL:0");
 }
 
-// ---------------- LOOP ----------------
+// =============== LOOP ===============
 void loop() {
+  readSensors();
 
-  // ===== 1. ОБРАБОТКА СЕЙСМОГРАФА =====
-  int raw = analogRead(sensorPin);
-
-  baselineADC += 0.0005f * (raw - baselineADC);
-
-  float val = abs(raw - baselineADC);
-
-  // Возведение в куб
-  float seismo =
-    (val * SEISMO_GAIN) *
-    (val * SEISMO_GAIN) *
-    (val * SEISMO_GAIN);
-
-  // ===== 2. ОБРАБОТКА АКСЕЛЕРОМЕТРА =====
-  sensors_event_t event;
-  accel.getEvent(&event);
-
-  float ax = event.acceleration.x;
-  float ay = event.acceleration.y;
-  float az = event.acceleration.z;
-
-  float magnitude = sqrt(ax * ax + ay * ay + az * az);
-
-  // Квадрат разности
-  float diff = magnitude - 10.0f;
-  float accelScaled = diff * diff;
-
-  // ===== 3. ПОИСК ПИКОВ =====
-  if (seismo > seismoPeak) seismoPeak = seismo;
-  if (magnitude > magnPeak) magnPeak = magnitude;
-  if (accelScaled > scaledPeak) scaledPeak = accelScaled;
-
-  // ===== 4. SERIAL PLOTTER =====
-  Serial.print("Seismo:");
-  Serial.print(seismo);
-
-  Serial.print(",S_T1:");
-  Serial.print(S_T1);
-
-  Serial.print(",S_T2:");
-  Serial.print(S_T2);
-
-  Serial.print(",S_T3:");
-  Serial.print(S_T3);
-
-  Serial.print(",Accel:");
-  Serial.print(accelScaled);
-
-  Serial.print(",A_T1:");
-  Serial.print(A_T1);
-
-  Serial.print(",A_T2:");
-  Serial.print(A_T2);
-
-  Serial.print(",A_T3:");
-  Serial.println(A_T3);
-
-  // ===== 5. ОТПРАВКА ПО LORA =====
   unsigned long now = millis();
 
-  if (now - windowStart >= PEAK_WINDOW) {
-
-    int seismoLevel = getLevel(
-      seismoPeak, S_T1, S_T2, S_T3
-    );
-
-    int magnLevel = getLevel(
-      magnPeak, M_T1, M_T2, M_T3
-    );
-
-    int scaledLevel = getLevel(
-      scaledPeak, A_T1, A_T2, A_T3
-    );
-
-    if (now - lastSend >= SEND_INTERVAL) {
-
-      // Отправляем два числа по LoRa
-      lora.print(seismoLevel);
-      lora.print(",");
-      lora.println(scaledLevel);
-
-      // Выводим отправляемые числа в Serial Monitor
-      Serial.print("LoRa TX: ");
-      Serial.print(seismoLevel);
-      Serial.print(",");
-      Serial.println(scaledLevel);
-
-      lastSend = now;
-    }
-
-    // Сброс пиков
-    seismoPeak = 0;
-    magnPeak = 0;
-    scaledPeak = 0;
-
-    windowStart = now;
+  if (now - peakTimer >= PEAK_WINDOW) {
+    peakTimer = now;
   }
 
-  delay(30);
-}
-
+  if (now - sendTimer >= SEND_INTERVAL) {
+    sendTimer = now;
+    sendData();
   }
 
-  delay(30);
+  if (now - plotTimer >= PLOT_INTERVAL) {
+    plotTimer = now;
+    printPlot();
+  }
 }
