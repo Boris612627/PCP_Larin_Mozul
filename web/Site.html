@@ -1,0 +1,349 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Seismo Monitor</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #0b1020;
+  color: #e8eef8;
+  font-family: Arial, sans-serif;
+}
+
+header {
+  background: #111a2b;
+  padding: 22px;
+  border-bottom: 1px solid #27334a;
+}
+
+.header-inner {
+  max-width: 1000px;
+  margin: auto;
+}
+
+h1 {
+  margin: 0;
+  font-size: 28px;
+}
+
+.subtitle {
+  margin-top: 7px;
+  color: #8c9bb3;
+}
+
+.container {
+  max-width: 1000px;
+  margin: 25px auto;
+  padding: 0 15px;
+}
+
+.status {
+  background: #151f32;
+  border: 1px solid #27334a;
+  border-radius: 12px;
+  padding: 15px;
+  margin-bottom: 20px;
+}
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  background: #f0a030;
+  border-radius: 50%;
+  margin-right: 8px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.card {
+  background: #151f32;
+  border: 1px solid #27334a;
+  border-radius: 15px;
+  padding: 22px;
+}
+
+.label {
+  color: #9cacc4;
+  font-size: 14px;
+}
+
+.value {
+  font-size: 54px;
+  font-weight: bold;
+  margin: 20px 0;
+}
+
+.c1 { color: #58a6ff; }
+.c2 { color: #bc83ff; }
+.c3 { color: #42d6bd; }
+
+.level {
+  color: #aab8cc;
+  font-size: 14px;
+}
+
+.bar {
+  height: 7px;
+  background: #28354b;
+  border-radius: 10px;
+  margin-top: 16px;
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 10px;
+  transition: width 0.2s;
+}
+
+.fill1 { background: #58a6ff; }
+.fill2 { background: #bc83ff; }
+.fill3 { background: #42d6bd; }
+
+.event {
+  background: #151f32;
+  border: 1px solid #27334a;
+  border-radius: 15px;
+  margin-top: 20px;
+  padding: 22px;
+}
+
+.event h3 {
+  margin-top: 0;
+}
+
+.eventName {
+  font-size: 21px;
+  font-weight: bold;
+  color: #42d6bd;
+}
+
+.history {
+  background: #151f32;
+  border: 1px solid #27334a;
+  border-radius: 15px;
+  margin-top: 20px;
+  padding: 22px;
+}
+
+.historyRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  background: #202c42;
+  padding: 13px;
+  border-radius: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.historyRow span {
+  color: #aab8cc;
+}
+
+@media (max-width: 700px) {
+  .cards {
+    grid-template-columns: 1fr;
+  }
+
+  .historyRow {
+    flex-direction: column;
+  }
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <div class="header-inner">
+    <h1>Seismo Monitor</h1>
+    <div class="subtitle">
+      Система регистрации ударов и вибраций
+    </div>
+  </div>
+</header>
+
+<div class="container">
+
+  <div class="status">
+    <span class="dot" id="dot"></span>
+    <span id="status">Ожидание данных LoRa</span>
+  </div>
+
+  <div class="cards">
+
+    <div class="card">
+      <div class="label">Индукционный датчик — коллок</div>
+      <div class="value c1" id="collok">0</div>
+      <div class="level" id="collokText">Уровень: Нет удара</div>
+      <div class="bar">
+        <div class="fill fill1" id="bar1"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Индукционный датчик — пружина</div>
+      <div class="value c2" id="spring">0</div>
+      <div class="level" id="springText">Уровень: Нет удара</div>
+      <div class="bar">
+        <div class="fill fill2" id="bar2"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="label">Акселерометр ADXL345</div>
+      <div class="value c3" id="accel">0</div>
+      <div class="level" id="accelText">Уровень: Нет удара</div>
+      <div class="bar">
+        <div class="fill fill3" id="bar3"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="event">
+    <h3>Последнее событие</h3>
+    <div class="eventName" id="eventName">Ожидание удара</div>
+    <p id="eventTime">Событий пока нет</p>
+  </div>
+
+  <div class="history">
+    <h3>История событий</h3>
+    <div id="history">Событий пока нет</div>
+  </div>
+
+</div>
+
+<script>
+let historyList = [];
+let lastEventKey = "";
+let lastEventTime = 0;
+
+function levelText(v) {
+  if (v === 3) return "Сильный";
+  if (v === 2) return "Средний";
+  if (v === 1) return "Слабый";
+  return "Нет удара";
+}
+
+function updateCard(id, textId, barId, value) {
+  document.getElementById(id).textContent = value;
+
+  document.getElementById(textId).textContent =
+    "Уровень: " + levelText(value);
+
+  document.getElementById(barId).style.width =
+    (value * 33.333) + "%";
+}
+
+function addHistory(c, s, a) {
+  let key = c + "-" + s + "-" + a;
+
+  if (key === "0-0-0") return;
+  if (key === lastEventKey) return;
+
+  lastEventKey = key;
+  lastEventTime = Date.now();
+
+  let time = new Date().toLocaleTimeString();
+
+  historyList.unshift({
+    time: time,
+    c: c,
+    s: s,
+    a: a
+  });
+
+  if (historyList.length > 30) {
+    historyList.pop();
+  }
+
+  renderHistory();
+}
+
+function renderHistory() {
+  let html = "";
+
+  historyList.forEach(item => {
+    let max = Math.max(item.c, item.s, item.a);
+
+    html += `
+      <div class="historyRow">
+        <span>${item.time}</span>
+        <span>
+          Коллок: ${item.c} · Пружина: ${item.s} · ADXL345: ${item.a}
+        </span>
+        <b>${levelText(max)} удар</b>
+      </div>
+    `;
+  });
+
+  document.getElementById("history").innerHTML =
+    html || "Событий пока нет";
+}
+
+async function getData() {
+  try {
+    let response = await fetch("/data?t=" + Date.now());
+    let data = await response.json();
+
+    updateCard("collok", "collokText", "bar1", data.collok);
+    updateCard("spring", "springText", "bar2", "bar2", data.spring);
+    updateCard("accel", "accelText", "bar3", data.accel);
+
+    if (data.collok || data.spring || data.accel) {
+      document.getElementById("status").textContent =
+        "LoRa: данные получены";
+
+      addHistory(data.collok, data.spring, data.accel);
+
+      document.getElementById("eventName").textContent =
+        levelText(Math.max(data.collok, data.spring, data.accel)) + " удар";
+
+      document.getElementById("eventTime").textContent =
+        "Последнее событие: " +
+        new Date(lastEventTime).toLocaleTimeString();
+
+    } else {
+      document.getElementById("status").textContent =
+        "LoRa: ожидание данных";
+
+      document.getElementById("eventName").textContent =
+        "Нет активных ударов";
+
+      document.getElementById("eventTime").textContent =
+        "В отсутствие ударов значения сброшены в 0";
+    }
+
+    document.getElementById("dot").style.background =
+      data.online ? "#30d080" : "#f0a030";
+
+  } catch (e) {
+    document.getElementById("status").textContent =
+      "Нет связи с ESP";
+
+    document.getElementById("dot").style.background = "#ff5555";
+  }
+}
+
+setInterval(getData, 500);
+getData();
+</script>
+
+</body>
+</html>
